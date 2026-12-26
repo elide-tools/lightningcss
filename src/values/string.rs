@@ -14,6 +14,7 @@ use std::fmt;
 use std::hash;
 use std::marker::PhantomData;
 use std::ops::Deref;
+use std::ptr::NonNull;
 use std::rc::Rc;
 use std::slice;
 use std::str;
@@ -28,7 +29,7 @@ use std::sync::Arc;
 // tricks to access the internal fields. LocalCowRcStr must be exactly the same as CowRcStr
 // so we can transmutate between them.
 struct LocalCowRcStr<'a> {
-  ptr: &'static (),
+  ptr: NonNull<()>,
   borrowed_len_or_max: usize,
   phantom: PhantomData<Result<&'a str, Rc<String>>>,
 }
@@ -36,10 +37,14 @@ struct LocalCowRcStr<'a> {
 /// A string that is either shared (heap-allocated and atomically reference-counted)
 /// or borrowed from the input CSS source code.
 pub struct CowArcStr<'a> {
-  ptr: &'static (),
+  ptr: NonNull<()>,
   borrowed_len_or_max: usize,
   phantom: PhantomData<Result<&'a str, Arc<String>>>,
 }
+
+// SAFETY: The pointer is either a `&'a str` or an `Arc<String>`, and both are `Send` and `Sync`.
+unsafe impl Send for CowArcStr<'_> {}
+unsafe impl Sync for CowArcStr<'_> {}
 
 impl<'a> From<CowRcStr<'a>> for CowArcStr<'a> {
   #[inline]
@@ -58,12 +63,12 @@ impl<'a> From<&CowRcStr<'a>> for CowArcStr<'a> {
       // original CowRcStr which we borrowed, so might be unexpected. Owned
       // CowRcStr are very rare in practice though, since most strings are
       // borrowed directly from the input.
-      let ptr = local.ptr as *const () as *mut String;
+      let ptr = local.ptr.as_ptr() as *mut String;
       CowArcStr::from(unsafe { (*ptr).clone() })
     } else {
       let s = unsafe {
         str::from_utf8_unchecked(slice::from_raw_parts(
-          local.ptr as *const () as *const u8,
+          local.ptr.as_ptr() as *const u8,
           local.borrowed_len_or_max,
         ))
       };
@@ -81,7 +86,7 @@ impl<'a> From<&'a str> for CowArcStr<'a> {
     let len = s.len();
     assert!(len < usize::MAX);
     CowArcStr {
-      ptr: unsafe { &*(s.as_ptr() as *const ()) },
+      ptr: NonNull::from(s).cast(),
       borrowed_len_or_max: len,
       phantom: PhantomData,
     }
@@ -108,7 +113,7 @@ impl<'a> From<Cow<'a, str>> for CowArcStr<'a> {
 impl<'a> CowArcStr<'a> {
   #[inline]
   fn from_arc(s: Arc<String>) -> Self {
-    let ptr = unsafe { &*(Arc::into_raw(s) as *const ()) };
+    let ptr = unsafe { NonNull::new_unchecked(Arc::into_raw(s) as *mut ()) };
     CowArcStr {
       ptr,
       borrowed_len_or_max: usize::MAX,
@@ -119,11 +124,11 @@ impl<'a> CowArcStr<'a> {
   #[inline]
   fn unpack(&self) -> Result<&'a str, *const String> {
     if self.borrowed_len_or_max == usize::MAX {
-      Err(self.ptr as *const () as *const String)
+      Err(self.ptr.as_ptr() as *const String)
     } else {
       unsafe {
         Ok(str::from_utf8_unchecked(slice::from_raw_parts(
-          self.ptr as *const () as *const u8,
+          self.ptr.as_ptr() as *const u8,
           self.borrowed_len_or_max,
         )))
       }

@@ -129,13 +129,15 @@ impl<'i, Impl: SelectorImpl<'i>> SelectorBuilder<'i, Impl> {
     // Use a raw pointer to be able to call set_len despite "borrowing" the slice.
     // This is similar to SmallVec::drain, but we use a slice here because
     // we’re gonna traverse it non-linearly.
-    let raw_simple_selectors: *const [Component<Impl>] = &*self.simple_selectors;
+    let len = self.simple_selectors.len();
     unsafe {
       // Panic-safety: if SelectorBuilderIter is not iterated to the end,
       // some simple selectors will safely leak.
       self.simple_selectors.set_len(0)
     }
-    let (rest, current) = split_from_end(unsafe { &*raw_simple_selectors }, self.current_len);
+    // Take the pointer after set_len, which borrows the whole vector mutably.
+    let simple_selectors = unsafe { slice::from_raw_parts(self.simple_selectors.as_ptr(), len) };
+    let (rest, current) = split_from_end(simple_selectors, self.current_len);
     let iter = SelectorBuilderIter {
       current_simple_selectors: current.iter(),
       rest_of_simple_selectors: rest,
